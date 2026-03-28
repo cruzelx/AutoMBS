@@ -5,7 +5,6 @@ class Settings(BaseSettings):
     anthropic_api_key: str
     database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/autombs"
     redis_url: str = "redis://localhost:6379"
-    chroma_path: str = "./data/chroma"
     mbs_xml_path: str = "./data/mbs_schedule.xml"
     confidence_threshold: float = 0.85
     worker_concurrency: int = 3
