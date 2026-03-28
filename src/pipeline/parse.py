@@ -1,4 +1,16 @@
-"""Parse MBS schedule XML into structured item dicts."""
+"""
+Parse MBS schedule XML into structured item dicts.
+
+MBS items are organised in three levels: Category → Group → SubGroup.
+Category is a broad division (e.g. "1" = Professional Attendances, "6" = Pathology).
+Group is a finer subdivision within a category (e.g. "A1", "A3") and is the most
+reliable signal for which provider type performs the service.
+The XML ProviderType field encodes the provider directly (e.g. "G"=GP, "S"=specialist)
+but is only populated for dental, pathology, and a handful of other items — it is NULL
+for most Category 1 GP/specialist attendances. For those items, provider_category is
+derived from the Group prefix instead. Category is used as a last-resort fallback for
+diagnostic, procedural, pathology, and imaging items where neither field is set.
+"""
 
 import json
 import logging
