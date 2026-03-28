@@ -134,14 +134,16 @@ def enrich(items_path: Path = ITEMS_PATH, output: Path = OUTPUT_PATH) -> Path:
     items_by_num = {item["item_number"]: item for item in items}
 
     # Initial batch
-    batch_id = _submit_and_poll(client, _make_requests(items))
+    requests = _make_requests(items)
+    batch_id = _submit_and_poll(client, requests)
     all_enriched, failed_nums = _collect(client, batch_id)
 
     # One retry for any failures
     if failed_nums:
         logger.info("Retrying %d failed items", len(failed_nums))
         retry_items = [items_by_num[n] for n in failed_nums]
-        batch_id = _submit_and_poll(client, _make_requests(retry_items))
+        retry_requests = _make_requests(retry_items)
+        batch_id = _submit_and_poll(client, retry_requests)
         retried, still_failed = _collect(client, batch_id)
         all_enriched.update(retried)
         if still_failed:

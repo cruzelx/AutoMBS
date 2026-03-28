@@ -243,7 +243,8 @@ def extract(pdf_path: Path = PDF_PATH, output: Path = OUTPUT_PATH) -> Path:
         for s in range(0, total_pages, CHUNK_SIZE)
     ]
     logger.info("Pass 1: %d chunks of %d pages", len(initial_ranges), CHUNK_SIZE)
-    batch_id = _submit_and_poll(client, _build_requests(reader, initial_ranges))
+    requests = _build_requests(reader, initial_ranges)
+    batch_id = _submit_and_poll(client, requests)
     parsed, failed = _collect(client, batch_id, initial_ranges)
     all_results.extend(parsed)
 
@@ -258,7 +259,8 @@ def extract(pdf_path: Path = PDF_PATH, output: Path = OUTPUT_PATH) -> Path:
         ]
         logger.info("Pass 2: retrying %d failed ranges as %d smaller chunks",
                     len(failed), len(retry_ranges))
-        batch_id = _submit_and_poll(client, _build_requests(reader, retry_ranges))
+        retry_requests = _build_requests(reader, retry_ranges)
+        batch_id = _submit_and_poll(client, retry_requests)
         parsed, still_failed = _collect(client, batch_id, retry_ranges)
         all_results.extend(parsed)
         if still_failed:
