@@ -24,6 +24,10 @@ uv.lock
 
 # Data (generated, not source)
 data/mbs_schedule.xml
+data/mbs_explanatory_notes.pdf
+data/mbs_items.json
+data/enriched_items.json
+data/rules_raw.json
 data/chroma/
 
 # Logs

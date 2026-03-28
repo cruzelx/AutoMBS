@@ -16,6 +16,7 @@ dependencies = [
     "sentence-transformers>=3.3.0",
     "httpx>=0.28.0",
     "lxml>=5.3.0",
+    "pypdf>=5.0.0",
 ]
 
 [project.optional-dependencies]
