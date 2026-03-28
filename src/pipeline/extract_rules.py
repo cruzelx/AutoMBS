@@ -91,13 +91,17 @@ def _chunk_pdf(pdf_path: Path, chunk_size: int) -> list[tuple[int, int, bytes]]:
             writer.add_page(reader.pages[i])
         buf = io.BytesIO()
         writer.write(buf)
-        chunks.append((start + 1, end, buf.getvalue()))  # 1-indexed page nums for logging
+        chunks.append(
+            (start + 1, end, buf.getvalue())
+        )  # 1-indexed page nums for logging
 
     logger.info("Created %d chunks", len(chunks))
     return chunks
 
 
-def _submit_batch(client: anthropic.Anthropic, chunks: list[tuple[int, int, bytes]]) -> str:
+def _submit_batch(
+    client: anthropic.Anthropic, chunks: list[tuple[int, int, bytes]]
+) -> str:
     requests = []
     for page_start, page_end, pdf_bytes in chunks:
         pdf_b64 = base64.standard_b64encode(pdf_bytes).decode()
@@ -152,7 +156,9 @@ def _collect_results(client: anthropic.Anthropic, batch_id: str) -> list[dict]:
     results = []
     for result in client.messages.batches.results(batch_id):
         if result.result.type != "succeeded":
-            logger.warning("Request %s failed: %s", result.custom_id, result.result.type)
+            logger.warning(
+                "Request %s failed: %s", result.custom_id, result.result.type
+            )
             continue
         text = _strip_fences(result.result.message.content[0].text)
         try:
@@ -247,10 +253,21 @@ def retry_failed(
 
     # Combine existing + new results and re-deduplicate the whole set
     existing = json.loads(output.read_text()) if output.exists() else {}
-    combined = new_results + [{"_source": "existing", **{k: existing.get(k, []) for k in
-                               ("co_claiming_restrictions", "time_thresholds",
-                                "provider_restrictions", "patient_restrictions",
-                                "duplicate_restrictions")}}]
+    combined = new_results + [
+        {
+            "_source": "existing",
+            **{
+                k: existing.get(k, [])
+                for k in (
+                    "co_claiming_restrictions",
+                    "time_thresholds",
+                    "provider_restrictions",
+                    "patient_restrictions",
+                    "duplicate_restrictions",
+                )
+            },
+        }
+    ]
     merged = _merge_results(combined)
 
     output.write_text(json.dumps(merged, indent=2))
