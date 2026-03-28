@@ -13,6 +13,8 @@ import json
 import logging
 from pathlib import Path
 
+import numpy as np
+
 import psycopg2
 from pgvector.psycopg2 import register_vector
 from psycopg2.extras import execute_values
@@ -23,6 +25,7 @@ from src.config.settings import settings
 logger = logging.getLogger(__name__)
 
 ENRICHED_PATH = Path("data/enriched_items.json")
+EMBEDDINGS_CACHE = Path("data/embeddings_cache.npy")
 EMBEDDING_MODEL = "all-MiniLM-L6-v2"
 EMBEDDING_DIM = 384
 BATCH_SIZE = 256
@@ -72,20 +75,29 @@ def embed(enriched_path: Path = ENRICHED_PATH) -> None:
     items = json.loads(enriched_path.read_text())
     logger.info("Loaded %d enriched items", len(items))
 
-    logger.info("Loading embedding model %s", EMBEDDING_MODEL)
-    model = SentenceTransformer(EMBEDDING_MODEL)
-
-    # Embed in batches to avoid loading all vectors into memory at once
     texts = [item["enriched_descriptor"] for item in items]
-    logger.info("Generating embeddings (batch size %d)", BATCH_SIZE)
-    embeddings = model.encode(texts, batch_size=BATCH_SIZE, show_progress_bar=True)
+
+    if EMBEDDINGS_CACHE.exists():
+        logger.info("Loading embeddings from cache %s", EMBEDDINGS_CACHE)
+        embeddings = np.load(EMBEDDINGS_CACHE)
+    else:
+        logger.info("Loading embedding model %s", EMBEDDING_MODEL)
+        model = SentenceTransformer(EMBEDDING_MODEL)
+        logger.info("Generating embeddings (batch size %d)", BATCH_SIZE)
+        embeddings = model.encode(texts, batch_size=BATCH_SIZE, show_progress_bar=True)
+        np.save(EMBEDDINGS_CACHE, embeddings)
+        logger.info("Embeddings cached to %s", EMBEDDINGS_CACHE)
 
     conn = psycopg2.connect(_pg_dsn(settings.database_url))
-    register_vector(conn)
 
     try:
         with conn.cursor() as cur:
+            # Extension must exist before register_vector can find the vector type
             cur.execute(CREATE_EXTENSION)
+        conn.commit()
+        register_vector(conn)
+
+        with conn.cursor() as cur:
             cur.execute(CREATE_TABLE)
 
             rows = [
