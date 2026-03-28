@@ -106,7 +106,7 @@ def _submit_batch(client: anthropic.Anthropic, chunks: list[tuple[int, int, byte
                 custom_id=f"pages-{page_start}-{page_end}",
                 params={
                     "model": "claude-haiku-4-5-20251001",
-                    "max_tokens": 4096,
+                    "max_tokens": 8192,
                     "messages": [
                         {
                             "role": "user",
@@ -190,7 +190,11 @@ def _merge_results(results: list[dict]) -> dict:
     seen = set()
     deduped = []
     for rule in merged["co_claiming_restrictions"]:
-        key = tuple(sorted(rule["items"]))
+        items = [i for i in rule.get("items", []) if i is not None]
+        if not items:
+            continue
+        rule["items"] = items
+        key = tuple(sorted(items))
         if key not in seen:
             seen.add(key)
             deduped.append(rule)
@@ -205,6 +209,53 @@ def _merge_results(results: list[dict]) -> dict:
         len(merged["duplicate_restrictions"]),
     )
     return merged
+
+
+def retry_failed(
+    batch_id: str,
+    pdf_path: Path = PDF_PATH,
+    output: Path = OUTPUT_PATH,
+) -> Path:
+    """Re-submit only the chunks that failed JSON parsing in a previous batch."""
+    client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
+
+    # Find failed chunk IDs from the previous batch
+    failed_ids: set[str] = set()
+    for result in client.messages.batches.results(batch_id):
+        if result.result.type != "succeeded":
+            failed_ids.add(result.custom_id)
+            continue
+        text = _strip_fences(result.result.message.content[0].text)
+        try:
+            json.loads(text)
+        except json.JSONDecodeError:
+            failed_ids.add(result.custom_id)
+
+    if not failed_ids:
+        logger.info("No failed chunks to retry")
+        return output
+
+    logger.info("Retrying %d failed chunks: %s", len(failed_ids), sorted(failed_ids))
+
+    # Rebuild only the failed chunks from the PDF
+    all_chunks = _chunk_pdf(pdf_path, CHUNK_SIZE)
+    failed_chunks = [c for c in all_chunks if f"pages-{c[0]}-{c[1]}" in failed_ids]
+
+    new_batch_id = _submit_batch(client, failed_chunks)
+    _poll_batch(client, new_batch_id)
+    new_results = _collect_results(client, new_batch_id)
+
+    # Combine existing + new results and re-deduplicate the whole set
+    existing = json.loads(output.read_text()) if output.exists() else {}
+    combined = new_results + [{"_source": "existing", **{k: existing.get(k, []) for k in
+                               ("co_claiming_restrictions", "time_thresholds",
+                                "provider_restrictions", "patient_restrictions",
+                                "duplicate_restrictions")}}]
+    merged = _merge_results(combined)
+
+    output.write_text(json.dumps(merged, indent=2))
+    logger.info("Retry complete — updated %s", output)
+    return output
 
 
 def extract(pdf_path: Path = PDF_PATH, output: Path = OUTPUT_PATH) -> Path:

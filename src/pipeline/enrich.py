@@ -13,6 +13,8 @@ import logging
 import time
 from pathlib import Path
 
+import re
+
 import anthropic
 from anthropic.types.messages.batch_create_params import Request
 
@@ -87,6 +89,8 @@ def _strip_fences(text: str) -> str:
         text = text.split("\n", 1)[-1]
     if text.endswith("```"):
         text = text.rsplit("```", 1)[0]
+    # Fix stray quote after numeric item_number: "item_number": 123" → "item_number": 123
+    text = re.sub(r'("item_number":\s*\d+)"', r"\1", text)
     return text.strip()
 
 
