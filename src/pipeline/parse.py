@@ -11,22 +11,6 @@ logger = logging.getLogger(__name__)
 DEFAULT_INPUT = Path("data/mbs_schedule.xml")
 DEFAULT_OUTPUT = Path("data/mbs_items.json")
 
-
-def parse(input_path: Path = DEFAULT_INPUT) -> list[dict]:
-    logger.info("Parsing %s", input_path)
-    tree = etree.parse(input_path)
-    root = tree.getroot()
-
-    items = []
-    for item_el in root.iter("Data"):
-        item = _extract_item(item_el)
-        if item:
-            items.append(item)
-
-    logger.info("Parsed %d MBS items", len(items))
-    return items
-
-
 # Group prefix → provider category (Category 1 attendances)
 _GROUP_PROVIDER: dict[str, str] = {
     "A1": "GP",
@@ -52,6 +36,27 @@ _PROVIDER_TYPE_LABEL: dict[str, str] = {
     "SP": "specialist-pathologist",
 }
 
+# Category → provider category fallback when group gives no match
+_CATEGORY_PROVIDER: dict[str, str] = {
+    "2": "diagnostic",
+    "3": "procedural",
+    "6": "pathology",
+    "8": "imaging",
+}
+
+
+def _text(el: etree._Element, tag: str) -> str | None:
+    child = el.find(tag)
+    return child.text.strip() if child is not None and child.text else None
+
+
+def _float(el: etree._Element, tag: str) -> float | None:
+    val = _text(el, tag)
+    try:
+        return float(val) if val else None
+    except ValueError:
+        return None
+
 
 def _derive_provider(category: str, group: str, provider_type_code: str) -> str:
     """Return a normalised provider category string."""
@@ -60,9 +65,7 @@ def _derive_provider(category: str, group: str, provider_type_code: str) -> str:
     group_prefix = group[:2] if len(group) >= 2 else group
     if group_prefix in _GROUP_PROVIDER:
         return _GROUP_PROVIDER[group_prefix]
-    # Fall back to broad category
-    _CAT_FALLBACK = {"2": "diagnostic", "3": "procedural", "6": "pathology", "8": "imaging"}
-    return _CAT_FALLBACK.get(category, "")
+    return _CATEGORY_PROVIDER.get(category, "")
 
 
 def _extract_item(el: etree._Element) -> dict | None:
@@ -75,6 +78,12 @@ def _extract_item(el: etree._Element) -> dict | None:
     if _text(el, "ItemEndDate"):
         return None
 
+    try:
+        item_number = int(item_num)
+    except ValueError:
+        logger.warning("Skipping item with non-integer ItemNum: %r", item_num)
+        return None
+
     # BenefitType determines which benefit fields are populated:
     # A=75% only, B=85% only, C=75%+85%, D=75%+100%, E=100% only
     benefit_type = _text(el, "BenefitType") or ""
@@ -83,7 +92,7 @@ def _extract_item(el: etree._Element) -> dict | None:
     provider_type_code = _text(el, "ProviderType") or ""
 
     return {
-        "item_number": int(item_num),
+        "item_number": item_number,
         "descriptor": descriptor.strip(),
         "category": category,
         "group": group,
@@ -100,17 +109,19 @@ def _extract_item(el: etree._Element) -> dict | None:
     }
 
 
-def _text(el: etree._Element, tag: str) -> str | None:
-    child = el.find(tag)
-    return child.text.strip() if child is not None and child.text else None
+def parse(input_path: Path = DEFAULT_INPUT) -> list[dict]:
+    logger.info("Parsing %s", input_path)
+    tree = etree.parse(input_path)
+    root = tree.getroot()
 
+    items = []
+    for item_el in root.iter("Data"):
+        item = _extract_item(item_el)
+        if item:
+            items.append(item)
 
-def _float(el: etree._Element, tag: str) -> float | None:
-    val = _text(el, tag)
-    try:
-        return float(val) if val else None
-    except ValueError:
-        return None
+    logger.info("Parsed %d MBS items", len(items))
+    return items
 
 
 def save(items: list[dict], output: Path = DEFAULT_OUTPUT) -> Path:
