@@ -27,6 +27,44 @@ def parse(input_path: Path = DEFAULT_INPUT) -> list[dict]:
     return items
 
 
+# Group prefix → provider category (Category 1 attendances)
+_GROUP_PROVIDER: dict[str, str] = {
+    "A1": "GP",
+    "A2": "non-specialist",
+    "A3": "specialist",
+    "A4": "consultant-physician",
+    "A5": "prolonged-attendance",
+    "A6": "group-therapy",
+    "A7": "non-specialist",  # acupuncture / prescribed medical practitioner
+}
+
+# ProviderType XML code → readable label (populated for dental/pathology/etc.)
+_PROVIDER_TYPE_LABEL: dict[str, str] = {
+    "AD": "dental",
+    "AO": "orthodontist",
+    "AOS": "oral-surgeon",
+    "C": "computerised-facility",
+    "G": "GP",
+    "HR": "hospital",
+    "NC": "non-computerised-facility",
+    "OP": "pathologist",
+    "S": "specialist",
+    "SP": "specialist-pathologist",
+}
+
+
+def _derive_provider(category: str, group: str, provider_type_code: str) -> str:
+    """Return a normalised provider category string."""
+    if provider_type_code:
+        return _PROVIDER_TYPE_LABEL.get(provider_type_code, provider_type_code)
+    group_prefix = group[:2] if len(group) >= 2 else group
+    if group_prefix in _GROUP_PROVIDER:
+        return _GROUP_PROVIDER[group_prefix]
+    # Fall back to broad category
+    _CAT_FALLBACK = {"2": "diagnostic", "3": "procedural", "6": "pathology", "8": "imaging"}
+    return _CAT_FALLBACK.get(category, "")
+
+
 def _extract_item(el: etree._Element) -> dict | None:
     item_num = _text(el, "ItemNum")
     descriptor = _text(el, "Description")
@@ -37,16 +75,28 @@ def _extract_item(el: etree._Element) -> dict | None:
     if _text(el, "ItemEndDate"):
         return None
 
+    # BenefitType determines which benefit fields are populated:
+    # A=75% only, B=85% only, C=75%+85%, D=75%+100%, E=100% only
+    benefit_type = _text(el, "BenefitType") or ""
+    category = _text(el, "Category") or ""
+    group = _text(el, "Group") or ""
+    provider_type_code = _text(el, "ProviderType") or ""
+
     return {
         "item_number": int(item_num),
         "descriptor": descriptor.strip(),
-        "category": _text(el, "Category") or "",
-        "group": _text(el, "Group") or "",
+        "category": category,
+        "group": group,
         "subgroup": _text(el, "SubGroup") or "",
-        "provider_type": _text(el, "ProviderType") or "",
-        "item_type": _text(el, "ItemType") or "",
+        "provider_category": _derive_provider(category, group, provider_type_code),
+        "item_type": _text(el, "ItemType") or "",     # S=standard, P=precedent, D=3C
+        "fee_type": _text(el, "FeeType") or "",        # N=normal, D=derived
+        "benefit_type": benefit_type,                  # A=75%, B=85%, C=75+85%, D=75+100%, E=100%
         "schedule_fee": _float(el, "ScheduleFee"),
+        "benefit_75": _float(el, "Benefit75"),
+        "benefit_85": _float(el, "Benefit85"),
         "benefit_100": _float(el, "Benefit100"),
+        "attracts_anaesthetic": _text(el, "Anaes") == "Y",
     }
 
 
