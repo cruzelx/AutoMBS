@@ -1,0 +1,164 @@
+"""
+Deterministic MBS claiming rules engine.
+
+Loads rules from data/rules_raw.json at import time and builds in-memory indexes
+for fast lookup. Exposes a single validate() function that returns all violations
+for a set of coded items.
+
+Three rule types are enforced:
+  - co_claiming:     two or more selected items appear in the same restriction group
+  - time_threshold:  documented duration is below the item's minimum
+  - duplicate:       the same item number appears more than once in the coded output
+
+Provider and patient restrictions from rules_raw.json are not enforced here — the
+raw data uses verbose free-text strings that do not map cleanly to the structured
+provider_type / patient_type values we have at runtime. Those checks are left for
+a future rules pass once the mapping is formalised.
+"""
+
+import json
+import logging
+from dataclasses import dataclass, field
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+RULES_PATH = Path("data/rules_raw.json")
+
+
+@dataclass
+class RuleViolation:
+    """A single rule violation returned by validate()."""
+
+    rule_type: str
+    items: list[int]
+    message: str
+
+
+def _item_numbers(rule: dict) -> list[int]:
+    """Extract item numbers from a rule dict, handling both 'item' and 'items' keys."""
+    if "items" in rule:
+        return [i for i in rule["items"] if isinstance(i, int)]
+    if "item" in rule and isinstance(rule["item"], int):
+        return [rule["item"]]
+    return []
+
+
+def _build_indexes(rules: dict) -> tuple[dict[int, set[int]], dict[int, int]]:
+    """Build lookup indexes from the raw rules dict.
+
+    Returns:
+        co_claim_index: maps each item to the set of items it cannot be co-claimed with.
+            Built by treating every item in a restriction group as conflicting with
+            every other item in that same group.
+        time_index: maps each item to its minimum consultation duration in minutes.
+            Only populated for rules with a positive integer min_minutes value.
+    """
+    co_claim_index: dict[int, set[int]] = {}
+    for rule in rules.get("co_claiming_restrictions", []):
+        items = _item_numbers(rule)
+        # Each item in the group conflicts with every other item in the group
+        for item in items:
+            others = {i for i in items if i != item}
+            if item not in co_claim_index:
+                co_claim_index[item] = set()
+            co_claim_index[item].update(others)
+
+    time_index: dict[int, int] = {}
+    for rule in rules.get("time_thresholds", []):
+        min_minutes = rule.get("min_minutes")
+        if not isinstance(min_minutes, int) or min_minutes <= 0:
+            continue
+        for item in _item_numbers(rule):
+            # Keep the stricter (higher) threshold if an item appears in multiple rules
+            if item not in time_index or min_minutes > time_index[item]:
+                time_index[item] = min_minutes
+
+    return co_claim_index, time_index
+
+
+def _load() -> tuple[dict[int, set[int]], dict[int, int]]:
+    """Load rules from disk and return the built indexes."""
+    if not RULES_PATH.exists():
+        logger.warning("Rules file not found at %s — validation will be skipped", RULES_PATH)
+        return {}, {}
+    raw = json.loads(RULES_PATH.read_text())
+    co_claim_index, time_index = _build_indexes(raw)
+    logger.info(
+        "Loaded rules — co-claim index: %d items, time index: %d items",
+        len(co_claim_index),
+        len(time_index),
+    )
+    return co_claim_index, time_index
+
+
+# Indexes are built once at import time
+_co_claim_index, _time_index = _load()
+
+
+def validate(
+    item_numbers: list[int],
+    duration_minutes: int | None,
+) -> list[RuleViolation]:
+    """Check a set of coded items against MBS claiming rules.
+
+    Args:
+        item_numbers:    The MBS item numbers selected by the Coder.
+        duration_minutes: Documented consultation duration, or None if unknown.
+
+    Returns:
+        A list of RuleViolation. Empty list means no violations found.
+    """
+    violations: list[RuleViolation] = []
+
+    # Check for duplicate item numbers
+    seen: set[int] = set()
+    for item in item_numbers:
+        if item in seen:
+            violations.append(RuleViolation(
+                rule_type="duplicate",
+                items=[item],
+                message=f"Item {item} appears more than once in the coded output",
+            ))
+        seen.add(item)
+
+    # Check co-claiming restrictions
+    item_set = set(item_numbers)
+    reported: set[frozenset] = set()
+    for item in item_numbers:
+        conflicts = _co_claim_index.get(item, set()) & item_set
+        for conflicting in conflicts:
+            pair = frozenset({item, conflicting})
+            if pair not in reported:
+                reported.add(pair)
+                violations.append(RuleViolation(
+                    rule_type="co_claiming",
+                    items=sorted(pair),
+                    message=f"Items {min(pair)} and {max(pair)} cannot be claimed together",
+                ))
+
+    # Check time thresholds
+    for item in item_numbers:
+        min_minutes = _time_index.get(item)
+        if min_minutes is None:
+            continue
+        if duration_minutes is None:
+            violations.append(RuleViolation(
+                rule_type="time_threshold",
+                items=[item],
+                message=(
+                    f"Item {item} requires {min_minutes} min — "
+                    "duration not documented in note"
+                ),
+            ))
+        elif duration_minutes < min_minutes:
+            violations.append(RuleViolation(
+                rule_type="time_threshold",
+                items=[item],
+                message=(
+                    f"Item {item} requires {min_minutes} min — "
+                    f"documented duration is {duration_minutes} min"
+                ),
+            ))
+
+    return violations
