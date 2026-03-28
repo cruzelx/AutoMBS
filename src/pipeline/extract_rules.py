@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 PDF_PATH = Path("data/mbs_explanatory_notes.pdf")
 OUTPUT_PATH = Path("data/rules_raw.json")
 CHUNK_SIZE = 40        # initial pages per chunk
-MIN_CHUNK_SIZE = 10    # smallest chunk allowed on retry
+RETRY_CHUNK_SIZE = 20  # smaller chunks used on retry
 MAX_TOKENS = 8192
 
 EXTRACTION_PROMPT = """\
@@ -89,9 +89,8 @@ def _strip_fences(text: str) -> str:
     return text.strip()
 
 
-def _pdf_chunk(pdf_path: Path, page_start: int, page_end: int) -> bytes:
+def _pdf_chunk(reader: PdfReader, page_start: int, page_end: int) -> bytes:
     """Extract pages [page_start, page_end] (1-indexed, inclusive) as PDF bytes."""
-    reader = PdfReader(pdf_path)
     writer = PdfWriter()
     for i in range(page_start - 1, page_end):
         writer.add_page(reader.pages[i])
@@ -100,26 +99,29 @@ def _pdf_chunk(pdf_path: Path, page_start: int, page_end: int) -> bytes:
     return buf.getvalue()
 
 
-def _make_request(custom_id: str, pdf_bytes: bytes) -> Request:
-    pdf_b64 = base64.standard_b64encode(pdf_bytes).decode()
-    return Request(
-        custom_id=custom_id,
-        params={
-            "model": "claude-haiku-4-5-20251001",
-            "max_tokens": MAX_TOKENS,
-            "messages": [{
-                "role": "user",
-                "content": [
-                    {"type": "document", "source": {
-                        "type": "base64",
-                        "media_type": "application/pdf",
-                        "data": pdf_b64,
-                    }},
-                    {"type": "text", "text": EXTRACTION_PROMPT},
-                ],
-            }],
-        },
-    )
+def _build_requests(reader: PdfReader, ranges: list[tuple[int, int]]) -> list[Request]:
+    requests = []
+    for page_start, page_end in ranges:
+        pdf_b64 = base64.standard_b64encode(_pdf_chunk(reader, page_start, page_end)).decode()
+        requests.append(Request(
+            custom_id=f"pages-{page_start}-{page_end}",
+            params={
+                "model": "claude-haiku-4-5-20251001",
+                "max_tokens": MAX_TOKENS,
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        {"type": "document", "source": {
+                            "type": "base64",
+                            "media_type": "application/pdf",
+                            "data": pdf_b64,
+                        }},
+                        {"type": "text", "text": EXTRACTION_PROMPT},
+                    ],
+                }],
+            },
+        ))
+    return requests
 
 
 def _submit_and_poll(client: anthropic.Anthropic, requests: list[Request]) -> str:
@@ -138,24 +140,24 @@ def _submit_and_poll(client: anthropic.Anthropic, requests: list[Request]) -> st
 def _collect(
     client: anthropic.Anthropic,
     batch_id: str,
-    page_ranges: dict[str, tuple[int, int]],
+    ranges: list[tuple[int, int]],
 ) -> tuple[list[dict], list[tuple[int, int]]]:
-    """
-    Returns (parsed_results, failed_ranges).
-    failed_ranges are page ranges that either errored or returned truncated/invalid JSON.
-    """
+    """Returns (parsed_results, failed_ranges)."""
+    range_by_id = {f"pages-{s}-{e}": (s, e) for s, e in ranges}
     parsed, failed = [], []
+
     for result in client.messages.batches.results(batch_id):
-        page_start, page_end = page_ranges[result.custom_id]
+        page_range = range_by_id[result.custom_id]
+
         if result.result.type != "succeeded":
             logger.warning("Request %s failed (%s)", result.custom_id, result.result.type)
-            failed.append((page_start, page_end))
+            failed.append(page_range)
             continue
 
         msg = result.result.message
         if msg.stop_reason == "max_tokens":
-            logger.warning("Request %s hit max_tokens — will retry with smaller chunks", result.custom_id)
-            failed.append((page_start, page_end))
+            logger.warning("Request %s truncated — will retry with smaller chunks", result.custom_id)
+            failed.append(page_range)
             continue
 
         text = _strip_fences(msg.content[0].text)
@@ -164,8 +166,8 @@ def _collect(
             data["_source"] = result.custom_id
             parsed.append(data)
         except json.JSONDecodeError:
-            logger.warning("Invalid JSON from %s — will retry with smaller chunks", result.custom_id)
-            failed.append((page_start, page_end))
+            logger.warning("Invalid JSON from %s — will retry", result.custom_id)
+            failed.append(page_range)
 
     return parsed, failed
 
@@ -208,44 +210,33 @@ def extract(pdf_path: Path = PDF_PATH, output: Path = OUTPUT_PATH) -> Path:
     logger.info("PDF has %d pages", total_pages)
 
     client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
+    reader = PdfReader(pdf_path)
     all_results: list[dict] = []
 
-    # Build initial page ranges
-    pending: list[tuple[int, int]] = [
+    # Pass 1: full PDF in CHUNK_SIZE-page chunks
+    initial_ranges = [
         (s + 1, min(s + CHUNK_SIZE, total_pages))
         for s in range(0, total_pages, CHUNK_SIZE)
     ]
-    chunk_size = CHUNK_SIZE
+    logger.info("Pass 1: %d chunks of %d pages", len(initial_ranges), CHUNK_SIZE)
+    batch_id = _submit_and_poll(client, _build_requests(reader, initial_ranges))
+    parsed, failed = _collect(client, batch_id, initial_ranges)
+    all_results.extend(parsed)
 
-    while pending:
-        logger.info("Submitting %d chunks (chunk size: %d pages)", len(pending), chunk_size)
-
-        page_ranges = {f"pages-{s}-{e}": (s, e) for s, e in pending}
-        requests = [
-            _make_request(cid, _pdf_chunk(pdf_path, s, e))
-            for cid, (s, e) in page_ranges.items()
+    # Pass 2: retry failures with smaller chunks
+    if failed:
+        retry_ranges = [
+            (s, min(s + RETRY_CHUNK_SIZE - 1, end))
+            for start, end in failed
+            for s in range(start, end + 1, RETRY_CHUNK_SIZE)
         ]
-
-        batch_id = _submit_and_poll(client, requests)
-        parsed, failed = _collect(client, batch_id, page_ranges)
+        logger.info("Pass 2: retrying %d failed ranges as %d smaller chunks",
+                    len(failed), len(retry_ranges))
+        batch_id = _submit_and_poll(client, _build_requests(reader, retry_ranges))
+        parsed, still_failed = _collect(client, batch_id, retry_ranges)
         all_results.extend(parsed)
-
-        if not failed:
-            break
-
-        # Halve chunk size and re-split failed ranges
-        chunk_size = max(chunk_size // 2, MIN_CHUNK_SIZE)
-        pending = []
-        for start, end in failed:
-            for s in range(start, end + 1, chunk_size):
-                pending.append((s, min(s + chunk_size - 1, end)))
-
-        if chunk_size == MIN_CHUNK_SIZE and failed:
-            logger.warning(
-                "%d ranges still failing at minimum chunk size — skipping: %s",
-                len(failed), failed,
-            )
-            break
+        if still_failed:
+            logger.warning("%d ranges failed after retry — skipping: %s", len(still_failed), still_failed)
 
     merged = _merge(all_results)
     output.parent.mkdir(parents=True, exist_ok=True)

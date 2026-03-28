@@ -23,7 +23,6 @@ logger = logging.getLogger(__name__)
 
 ITEMS_PATH = Path("data/mbs_items.json")
 OUTPUT_PATH = Path("data/enriched_items.json")
-MAX_RETRIES = 2
 
 ENRICHMENT_PROMPT = """\
 Rewrite this MBS (Medicare Benefits Schedule) item descriptor in clinical language \
@@ -88,11 +87,8 @@ def _submit_and_poll(client: anthropic.Anthropic, requests: list[Request]) -> st
 def _collect(
     client: anthropic.Anthropic,
     batch_id: str,
-    items_by_num: dict[int, dict],
 ) -> tuple[dict[int, str], list[int]]:
-    """
-    Returns (enriched: {item_number: enriched_descriptor}, failed_item_numbers).
-    """
+    """Returns (enriched: {item_number: enriched_descriptor}, failed_item_numbers)."""
     enriched: dict[int, str] = {}
     failed: list[int] = []
 
@@ -125,32 +121,20 @@ def enrich(items_path: Path = ITEMS_PATH, output: Path = OUTPUT_PATH) -> Path:
     client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
     items_by_num = {item["item_number"]: item for item in items}
 
-    all_enriched: dict[int, str] = {}
-    pending = list(items)
+    # Initial batch
+    batch_id = _submit_and_poll(client, _make_requests(items))
+    all_enriched, failed_nums = _collect(client, batch_id)
 
-    for attempt in range(1, MAX_RETRIES + 2):  # initial + MAX_RETRIES retries
-        if not pending:
-            break
-
-        if attempt > 1:
-            logger.info("Retry %d/%d for %d items", attempt - 1, MAX_RETRIES, len(pending))
-
-        requests = _make_requests(pending)
-        batch_id = _submit_and_poll(client, requests)
-        enriched, failed_nums = _collect(client, batch_id, items_by_num)
-        all_enriched.update(enriched)
-
-        if not failed_nums:
-            break
-
-        if attempt == MAX_RETRIES + 1:
-            logger.warning(
-                "%d items failed after all retries — using raw descriptor: %s",
-                len(failed_nums), failed_nums,
-            )
-            break
-
-        pending = [items_by_num[n] for n in failed_nums]
+    # One retry for any failures
+    if failed_nums:
+        logger.info("Retrying %d failed items", len(failed_nums))
+        retry_items = [items_by_num[n] for n in failed_nums]
+        batch_id = _submit_and_poll(client, _make_requests(retry_items))
+        retried, still_failed = _collect(client, batch_id)
+        all_enriched.update(retried)
+        if still_failed:
+            logger.warning("%d items failed after retry — using raw descriptor: %s",
+                           len(still_failed), still_failed)
 
     # Build output: enriched where available, raw descriptor as fallback
     result_items = []
