@@ -43,6 +43,11 @@ common synonyms, and what is explicitly excluded"
 
 
 def _strip_fences(text: str) -> str:
+    """Remove markdown code fences and fix model-introduced JSON quirks.
+
+    Strips opening/closing fences, then removes a stray trailing quote the model
+    occasionally adds after a numeric item_number value (e.g. "item_number": 123").
+    """
     text = text.strip()
     if text.startswith("```"):
         text = text.split("\n", 1)[-1]
@@ -54,6 +59,7 @@ def _strip_fences(text: str) -> str:
 
 
 def _make_requests(items: list[dict]) -> list[Request]:
+    """Build one Batch API request per MBS item, using item_number as the custom_id."""
     return [
         Request(
             custom_id=str(item["item_number"]),
@@ -72,6 +78,7 @@ def _make_requests(items: list[dict]) -> list[Request]:
 
 
 def _submit_and_poll(client: anthropic.Anthropic, requests: list[Request]) -> str:
+    """Submit a batch and block until it finishes, returning the batch ID."""
     batch = client.messages.batches.create(requests=requests)
     logger.info("Submitted batch %s (%d items)", batch.id, len(requests))
     while True:
@@ -112,6 +119,11 @@ def _collect(
 
 
 def enrich(items_path: Path = ITEMS_PATH, output: Path = OUTPUT_PATH) -> Path:
+    """Enrich all MBS items and write results to output.
+
+    Submits a Batch API job for all items, retries any failures once, then writes
+    the output file. Items that fail after retry fall back to their raw descriptor.
+    """
     if not items_path.exists():
         raise FileNotFoundError(f"Items not found at {items_path} — run parse.py first")
 

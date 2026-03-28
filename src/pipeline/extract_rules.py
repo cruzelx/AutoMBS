@@ -81,6 +81,11 @@ Rules:
 
 
 def _strip_fences(text: str) -> str:
+    """Remove markdown code fences the model adds despite being told to return plain JSON.
+
+    Splits on the first newline to drop the opening fence line (e.g. ```json),
+    then strips the closing fence.
+    """
     text = text.strip()
     if text.startswith("```"):
         text = text.split("\n", 1)[-1]
@@ -90,7 +95,11 @@ def _strip_fences(text: str) -> str:
 
 
 def _pdf_chunk(reader: PdfReader, page_start: int, page_end: int) -> bytes:
-    """Extract pages [page_start, page_end] (1-indexed, inclusive) as PDF bytes."""
+    """Extract a page range from a PDF and return it as bytes.
+
+    page_start and page_end are 1-indexed (matching PDF page numbers).
+    PdfReader.pages is 0-indexed, so range(page_start - 1, page_end) is used.
+    """
     writer = PdfWriter()
     for i in range(page_start - 1, page_end):
         writer.add_page(reader.pages[i])
@@ -100,6 +109,7 @@ def _pdf_chunk(reader: PdfReader, page_start: int, page_end: int) -> bytes:
 
 
 def _build_requests(reader: PdfReader, ranges: list[tuple[int, int]]) -> list[Request]:
+    """Build one Batch API request per page range, encoding each chunk as base64 PDF."""
     requests = []
     for page_start, page_end in ranges:
         pdf_b64 = base64.standard_b64encode(_pdf_chunk(reader, page_start, page_end)).decode()
@@ -125,6 +135,7 @@ def _build_requests(reader: PdfReader, ranges: list[tuple[int, int]]) -> list[Re
 
 
 def _submit_and_poll(client: anthropic.Anthropic, requests: list[Request]) -> str:
+    """Submit a batch and block until it finishes, returning the batch ID."""
     batch = client.messages.batches.create(requests=requests)
     logger.info("Submitted batch %s (%d requests)", batch.id, len(requests))
     while True:
@@ -142,7 +153,13 @@ def _collect(
     batch_id: str,
     ranges: list[tuple[int, int]],
 ) -> tuple[list[dict], list[tuple[int, int]]]:
-    """Returns (parsed_results, failed_ranges)."""
+    """Collect batch results, returning (parsed_results, failed_ranges).
+
+    A range is considered failed if the API errored, the response was truncated
+    (stop_reason == max_tokens), or the output was not valid JSON. Failed ranges
+    are returned so the caller can retry them at a smaller chunk size.
+    """
+    # Build a lookup from custom_id back to the original (start, end) tuple
     range_by_id = {f"pages-{s}-{e}": (s, e) for s, e in ranges}
     parsed, failed = [], []
 
@@ -173,6 +190,12 @@ def _collect(
 
 
 def _merge(results: list[dict]) -> dict:
+    """Merge extracted rule lists from all chunks and deduplicate co-claiming restrictions.
+
+    Each chunk result contains lists for each rule type. We concatenate all lists,
+    then deduplicate co-claiming restrictions by normalising the item set to a sorted
+    tuple — so [23, 36] and [36, 23] are treated as the same rule.
+    """
     merged: dict[str, list] = {
         "co_claiming_restrictions": [],
         "time_thresholds": [],
@@ -184,7 +207,8 @@ def _merge(results: list[dict]) -> dict:
         for key in merged:
             merged[key].extend(r.get(key, []))
 
-    # Deduplicate co-claiming restrictions by normalised item set
+    # Deduplicate: sort item numbers so [23,36] and [36,23] hash to the same key.
+    # Also filter out any null item numbers the model produced.
     seen: set[tuple] = set()
     deduped = []
     for rule in merged["co_claiming_restrictions"]:
@@ -223,7 +247,9 @@ def extract(pdf_path: Path = PDF_PATH, output: Path = OUTPUT_PATH) -> Path:
     parsed, failed = _collect(client, batch_id, initial_ranges)
     all_results.extend(parsed)
 
-    # Pass 2: retry failures with smaller chunks
+    # Pass 2: split each failed range into smaller sub-ranges and retry.
+    # Dense sections (e.g. Category 1 notes) exceed MAX_TOKENS at 40 pages —
+    # halving to RETRY_CHUNK_SIZE pages keeps output well within the token limit.
     if failed:
         retry_ranges = [
             (s, min(s + RETRY_CHUNK_SIZE - 1, end))
