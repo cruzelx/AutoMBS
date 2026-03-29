@@ -81,10 +81,10 @@ Provider and patient restrictions not yet enforced (raw data strings don't map c
 
 | Status | Module | Description |
 |--------|--------|-------------|
-| `[ ]` | `api/app.py` | FastAPI app setup |
-| `[ ]` | `api/routes/notes.py` | `POST /notes`, `GET /jobs/{id}` |
-| `[ ]` | `api/routes/jobs.py` | `GET /jobs` |
-| `[ ]` | `api/routes/health.py` | `GET /health` |
+| `[x]` | `api/app.py` | FastAPI app with lifespan resource management |
+| `[x]` | `api/routes/notes.py` | `POST /notes`, `GET /jobs/{id}` |
+| `[x]` | `api/routes/jobs.py` | `GET /jobs` |
+| `[x]` | `api/routes/health.py` | `GET /health` |
 
 ---
 
