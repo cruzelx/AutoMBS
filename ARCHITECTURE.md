@@ -72,8 +72,8 @@ Provider and patient restrictions not yet enforced (raw data strings don't map c
 
 | Status | Module | Description |
 |--------|--------|-------------|
-| `[ ]` | `src/queue/tasks.py` | ARQ job definitions |
-| `[ ]` | `src/queue/worker.py` | Stateless ARQ worker entrypoint |
+| `[x]` | `src/queue/tasks.py` | ARQ job: parse → retrieve → rerank → code → validate → audit → cache |
+| `[x]` | `src/queue/worker.py` | Stateless ARQ worker entrypoint (max_jobs=1) |
 
 ---
 
