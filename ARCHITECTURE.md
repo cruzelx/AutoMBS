@@ -51,10 +51,11 @@ Provider and patient restrictions not yet enforced (raw data strings don't map c
 
 | Status | Module | Description |
 |--------|--------|-------------|
-| `[ ]` | `src/agents/base.py` | BaseAgent with retry/backoff loop |
-| `[ ]` | `src/agents/parser.py` | Parser+Router — extracts clinical entities AND MBS categories in one Sonnet call |
-| `[ ]` | `src/agents/coder_haiku.py` | Fast coder, selects items from reranked candidates |
-| `[ ]` | `src/agents/coder_sonnet.py` | Escalation coder, runs when Haiku confidence < 0.9 |
+| `[x]` | `src/agents/base.py` | BaseAgent with retry/backoff loop and system prompt caching |
+| `[x]` | `src/agents/parser.py` | Parser+Router — extracts clinical entities AND MBS categories in one Sonnet call |
+| `[x]` | `src/agents/_coder.py` | Shared Coder logic — prompt, formatting, output parsing |
+| `[x]` | `src/agents/coder_haiku.py` | Fast coder (Haiku, max 800 output tokens) |
+| `[x]` | `src/agents/coder_sonnet.py` | Escalation coder (Sonnet, max 1200 output tokens), runs when Haiku confidence < 0.9 |
 
 ---
 
