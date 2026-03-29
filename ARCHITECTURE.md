@@ -63,8 +63,8 @@ Provider and patient restrictions not yet enforced (raw data strings don't map c
 
 | Status | Module | Description |
 |--------|--------|-------------|
-| `[ ]` | `src/cache/normalise.py` | Normalises clinical entities for stable cache keys |
-| `[ ]` | `src/cache/redis_cache.py` | Two-level cache: exact hash + similarity lookup |
+| `[x]` | `src/cache/normalise.py` | Normalises clinical entities for stable cache keys |
+| `[x]` | `src/cache/redis_cache.py` | Two-level cache: exact hash + similarity lookup |
 
 ---
 
