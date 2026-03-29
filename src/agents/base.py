@@ -46,6 +46,10 @@ class BaseAgent:
             "text": system_prompt,
             "cache_control": {"type": "ephemeral"},
         }]
+        # Token counts from the most recent _call() — read by the worker for audit logging.
+        # Safe only when ARQ max_jobs=1 (one job at a time per worker process).
+        self.last_input_tokens: int = 0
+        self.last_output_tokens: int = 0
 
     async def _call(
         self,
@@ -66,6 +70,8 @@ class BaseAgent:
                     messages=messages,
                     max_tokens=max_tokens,
                 )
+                self.last_input_tokens = message.usage.input_tokens
+                self.last_output_tokens = message.usage.output_tokens
                 logger.debug(
                     "%s — tokens in: %d, out: %d",
                     self.__class__.__name__,
