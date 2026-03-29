@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Auto-MBS</title>
+  <style>
+    body { font-family: monospace; max-width: 800px; margin: 40px auto; padding: 0 20px; }
+    textarea { width: 100%; height: 160px; font-family: monospace; font-size: 14px; }
+    button { margin-top: 8px; padding: 8px 20px; cursor: pointer; }
+    pre { background: #f4f4f4; padding: 16px; overflow-x: auto; white-space: pre-wrap; }
+    .error { color: #c00; }
+    .status { color: #666; font-size: 13px; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <h2>Auto-MBS — Clinical Coding</h2>
+
+  <textarea id="note" placeholder="Paste clinical note here..."></textarea>
+  <br>
+  <button onclick="submitNote()">Submit</button>
+  <p class="status" id="status"></p>
+  <pre id="result"></pre>
+
+  <h3>Recent Jobs</h3>
+  <pre id="jobs"></pre>
+
+  <script>
+    async function submitNote() {
+      const note = document.getElementById('note').value.trim();
+      if (!note) return;
+
+      setStatus('Submitting...');
+      setResult('');
+
+      const res = await fetch('/notes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ note }),
+      });
+      const { job_id } = await res.json();
+      setStatus(`Job queued: ${job_id} — polling...`);
+      pollJob(job_id);
+    }
+
+    async function pollJob(jobId) {
+      for (let i = 0; i < 60; i++) {
+        await sleep(2000);
+        const res = await fetch(`/jobs/${jobId}`);
+        const data = await res.json();
+        if (data.status !== 'pending') {
+          setResult(JSON.stringify(data, null, 2));
+          setStatus(`Done (${data.total_latency_ms}ms, coder: ${data.coder_used})`);
+          loadJobs();
+          return;
+        }
+        setStatus(`Waiting... (${(i + 1) * 2}s)`);
+      }
+      setStatus('Timed out waiting for result.');
+    }
+
+    async function loadJobs() {
+      const res = await fetch('/jobs?limit=10');
+      const jobs = await res.json();
+      document.getElementById('jobs').textContent = JSON.stringify(jobs, null, 2);
+    }
+
+    function setStatus(msg) { document.getElementById('status').textContent = msg; }
+    function setResult(msg) { document.getElementById('result').textContent = msg; }
+    function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+    loadJobs();
+  </script>
+</body>
+</html>
